@@ -1539,7 +1539,7 @@ status_t addVorbisCodecInfo(
     len2 += codecPrivate[offset++];
 
     if (len1 > SIZE_MAX - len2 || offset > SIZE_MAX - (len1 + len2) ||
-            codecPrivateSize < offset + len1 + len2) {
+            codecPrivateSize <= offset + len1 + len2) {
         return ERROR_MALFORMED;
     }
 
