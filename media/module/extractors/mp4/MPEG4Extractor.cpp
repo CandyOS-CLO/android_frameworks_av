@@ -5668,6 +5668,8 @@ MPEG4Source::MPEG4Source(
       mCurrentTime(0),
       mDefaultEncryptedByteBlock(0),
       mDefaultSkipByteBlock(0),
+      mCurrentDefaultSampleInfoSize(0),
+      mCurrentSampleInfoCount(0),
       mCurrentSampleInfoAllocSize(0),
       mCurrentSampleInfoSizes(NULL),
       mCurrentSampleInfoOffsetsAllocSize(0),
