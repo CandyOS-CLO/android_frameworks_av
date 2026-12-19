@@ -22,8 +22,6 @@
 
 #include <binder/IServiceManager.h>
 
-#include <android_media_codec.h>
-
 #include <android-base/properties.h>
 #include <android-base/no_destructor.h>
 
@@ -134,8 +132,7 @@ public:
     sp<IMediaCodecList> getLocalInstance() {
         std::unique_lock l(mLocalMutex);
 
-        if (android::media::codec::provider_->in_process_sw_audio_codec_support()
-                && !mBootCompleted) {
+        if (!mBootCompleted) {
             mBootCompleted = base::GetBoolProperty("sys.boot_completed", false);
             if (mLocalInstance != nullptr && mBootCompleted) {
                 ALOGI("Boot completed, will reset local instance.");
@@ -187,8 +184,7 @@ public:
 
     sp<IMediaCodecList> getRemoteInstance() {
         std::unique_lock l(mRemoteMutex);
-        if (android::media::codec::provider_->in_process_sw_audio_codec_support()
-                && !mBootCompletedRemote) {
+        if (!mBootCompletedRemote) {
             mBootCompletedRemote = base::GetBoolProperty("sys.boot_completed", false);
             if (mRemoteInstance != nullptr && mBootCompletedRemote) {
                 ALOGI("Boot completed, will reset remote instance.");

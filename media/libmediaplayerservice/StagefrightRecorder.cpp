@@ -62,6 +62,7 @@
 #include <media/stagefright/MediaCodecConstants.h>
 #include <media/stagefright/MediaDefs.h>
 #include <media/stagefright/MediaCodecList.h>
+#include <media/stagefright/MediaMetricsAParcel.h>
 #include <media/stagefright/MetaData.h>
 #include <media/stagefright/MediaCodecSource.h>
 // QTI_BEGIN: 2021-03-01: Audio: media: Set AAC profile key for CCodec based on encoder mode
@@ -2081,16 +2082,13 @@ status_t StagefrightRecorder::setupCameraSource(
         mCameraSourceTimeLapse = AVFactory::get()->CreateCameraSourceTimeLapseFromCamera(
 // QTI_END: 2025-09-22: Video: av: Conflict Resolution for changes done as part of IGBP replacement.
                 mCamera, mCameraProxy, mCameraId, clientName, uid, pid, videoSize, mFrameRate,
-                mediaflagtools::mediaSurfaceToCameraSurfaceType(mPreviewSurface),
+                mediaflagtools::surfaceTypeToSurface(mPreviewSurface),
                 std::llround(1e6 / mCaptureFps));
         *cameraSource = mCameraSourceTimeLapse;
     } else {
         *cameraSource = CameraSource::CreateFromCamera(
-// QTI_BEGIN: 2025-09-22: Video: av: Conflict Resolution for changes done as part of IGBP replacement.
-                mCamera, mCameraProxy, mCameraId, clientName, uid, pid,
-                videoSize, mFrameRate,
-// QTI_END: 2025-09-22: Video: av: Conflict Resolution for changes done as part of IGBP replacement.
-                mediaflagtools::mediaSurfaceToCameraSurfaceType(mPreviewSurface));
+                mCamera, mCameraProxy, mCameraId, clientName, uid, pid, videoSize, mFrameRate,
+                mediaflagtools::surfaceTypeToSurface(mPreviewSurface));
     }
 // QTI_BEGIN: 2018-01-23: Audio: stagefright: Make classes customizable and add AV extensions
     AVUtils::get()->cacheCaptureBuffers(mCamera, mVideoEncoder);
@@ -2875,7 +2873,7 @@ status_t StagefrightRecorder::getMetrics(Parcel *reply) {
     }
 
     updateMetrics();
-    mMetricsItem->writeToParcel(reply);
+    (void) MediaMetricsToParcel(mMetricsItem, reply); // failure is logged by method
     return OK;
 }
 

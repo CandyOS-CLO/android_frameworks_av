@@ -36,7 +36,6 @@
 #include <camera/StringUtils.h>
 #include <com_android_graphics_libgui_flags.h>
 #include <gui/Surface.h>
-#include <gui/Flags.h>
 #include <utils/String8.h>
 #include <cutils/properties.h>
 
@@ -105,7 +104,7 @@ CameraSource *CameraSource::CreateFromCamera(
     pid_t clientPid,
     Size videoSize,
     int32_t frameRate,
-    const sp<SurfaceType>& surface) {
+    const sp<Surface>& surface) {
 
     CameraSource *source = new CameraSource(camera, proxy, cameraId,
             clientName, clientUid, clientPid, videoSize, frameRate, surface);
@@ -121,7 +120,7 @@ CameraSource::CameraSource(
     pid_t clientPid,
     Size videoSize,
     int32_t frameRate,
-    const sp<SurfaceType>& surface)
+    const sp<Surface>& surface)
     : mCameraFlags(0),
       mNumInputBuffers(0),
       mVideoFrameRate(-1),
@@ -510,11 +509,7 @@ status_t CameraSource::initBufferQueue(uint32_t width, uint32_t height,
     std::tie(mVideoBufferConsumer, surface) =
             BufferItemConsumer::create(usage, bufferCount);
     mVideoBufferConsumer->setName(String8::format("StageFright-CameraSource"));
-#if WB_LIBCAMERASERVICE_WITH_DEPENDENCIES
     mVideoBufferProducer = surface;
-#else
-    mVideoBufferProducer = surface->getIGraphicBufferProducer();
-#endif  // WB_LIBCAMERASERVICE_WITH_DEPENDENCIES
 
 // QTI_BEGIN: 2025-05-05: Camera: Stagefright: add NULL check before accessing param am: 04f7151910
     if (mVideoBufferConsumer == nullptr) {

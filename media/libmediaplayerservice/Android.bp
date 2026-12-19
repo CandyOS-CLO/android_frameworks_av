@@ -55,7 +55,7 @@ cc_defaults {
         "libactivitymanager_aidl",
         "libandroid_net",
         "libaudioclient_aidl_conversion",
-        "libaudiofoundation",
+        "libaudiofoundation_system",
         "libbase",
         "libbinder",
         "libbinder_ndk",
@@ -85,6 +85,7 @@ cc_defaults {
         "libstagefright_omx",
 // QTI_END: 2018-01-23: Audio: stagefright: Make classes customizable and add AV extensions
         "libui",
+        "libstagefright_surface_utils",
         "libutils",
         "packagemanager_aidl-cpp",
         "server_configurable_flags",

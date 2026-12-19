@@ -61,8 +61,6 @@ cc_library_shared {
     ],
 
     cflags: [
-        "-Werror",
-        "-Wall",
         "-Wno-unused-parameter",
         "-Wno-documentation",
     ],

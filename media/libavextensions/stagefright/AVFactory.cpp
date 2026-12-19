@@ -62,7 +62,7 @@ CameraSource* AVFactory::CreateCameraSourceFromCamera(
             Size videoSize,
             int32_t frameRate,
 // QTI_END: 2018-01-23: Audio: stagefright: Make classes customizable and add AV extensions
-            const sp<SurfaceType>& surface,
+            const sp<Surface>& surface,
             // TODO(b/168051781) review removal of storeMetaDataInVideoBuffers
             // parameter from CreateFromCamera API.
             bool /*storeMetaDataInVideoBuffers*/) {
@@ -83,11 +83,7 @@ CameraSourceTimeLapse* AVFactory::CreateCameraSourceTimeLapseFromCamera(
         Size videoSize,
         int32_t videoFrameRate,
 // QTI_END: 2018-01-23: Audio: stagefright: Make classes customizable and add AV extensions
-#if WB_LIBCAMERASERVICE_WITH_DEPENDENCIES
         const sp<Surface>& surface,
-#else
-        const sp<IGraphicBufferProducer>& surface,
-#endif
 // QTI_BEGIN: 2018-01-23: Audio: stagefright: Make classes customizable and add AV extensions
         int64_t timeBetweenFrameCaptureUs,
 // QTI_END: 2018-01-23: Audio: stagefright: Make classes customizable and add AV extensions

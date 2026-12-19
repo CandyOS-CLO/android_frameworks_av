@@ -153,6 +153,7 @@ private:
     status_t mDecoderErrorCode;
 
     status_t extractInternalUsingBlockModel();
+    status_t sendInputFramesUsingBlockModel(bool isInterlaced);
 
     DISALLOW_EVIL_CONSTRUCTORS(FrameDecoder);
 };

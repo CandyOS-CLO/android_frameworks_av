@@ -159,7 +159,7 @@ DummyContainerBuffer::DummyContainerBuffer(
         const sp<AMessage> &format, const std::shared_ptr<C2Buffer> &buffer)
     : Codec2Buffer(format, new ABuffer(sDummyByte, 1)),
       mBufferRef(buffer) {
-    setRange(0, buffer ? 1 : 0);
+    setRange(0, hasC2BufferData(buffer) ? 1 : 0);
 }
 
 std::shared_ptr<C2Buffer> DummyContainerBuffer::asC2Buffer() {
@@ -176,8 +176,26 @@ bool DummyContainerBuffer::canCopy(const std::shared_ptr<C2Buffer> &) const {
 
 bool DummyContainerBuffer::copy(const std::shared_ptr<C2Buffer> &buffer) {
     mBufferRef = buffer;
-    setRange(0, mBufferRef ? 1 : 0);
+    setRange(0, hasC2BufferData(mBufferRef) ? 1 : 0);
     return true;
+}
+
+// static
+bool DummyContainerBuffer::hasC2BufferData(const std::shared_ptr<C2Buffer> &buffer) {
+    if (!buffer) {
+        return false;
+    }
+    const C2BufferData::type_t type = buffer->data().type();
+    if (type != C2BufferData::LINEAR && type != C2BufferData::LINEAR_CHUNKS) {
+        // For non-linear buffers, assume data is present if the buffer exists.
+        return true;
+    }
+    for (const auto &block : buffer->data().linearBlocks()) {
+        if (block.size() > 0u) {
+            return true;
+        }
+    }
+    return false;
 }
 
 // LinearBlockBuffer

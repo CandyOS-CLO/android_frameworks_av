@@ -71,6 +71,7 @@ class CameraSourceTimeLapse;
 class ICameraRecordingProxy;
 struct Size;
 class MPEG4Writer;
+class Surface;
 struct AudioSource;
 
 /*
@@ -90,7 +91,7 @@ struct AVFactory {
             Size videoSize,
             int32_t frameRate,
 // QTI_END: 2018-01-23: Audio: stagefright: Make classes customizable and add AV extensions
-            const sp<SurfaceType>& surface,
+            const sp<Surface>& surface,
 // QTI_BEGIN: 2018-01-23: Audio: stagefright: Make classes customizable and add AV extensions
             bool storeMetaDataInVideoBuffers = true);
 
@@ -104,13 +105,7 @@ struct AVFactory {
             Size videoSize,
             int32_t videoFrameRate,
 // QTI_END: 2018-01-23: Audio: stagefright: Make classes customizable and add AV extensions
-#if WB_LIBCAMERASERVICE_WITH_DEPENDENCIES
             const sp<Surface>& surface,
-#else
-// QTI_BEGIN: 2018-01-23: Audio: stagefright: Make classes customizable and add AV extensions
-            const sp<IGraphicBufferProducer>& surface,
-// QTI_END: 2018-01-23: Audio: stagefright: Make classes customizable and add AV extensions
-#endif
 // QTI_BEGIN: 2018-01-23: Audio: stagefright: Make classes customizable and add AV extensions
             int64_t timeBetweenFrameCaptureUs,
             bool storeMetaDataInVideoBuffers = true);

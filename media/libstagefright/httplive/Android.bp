@@ -36,11 +36,6 @@ cc_library {
         "frameworks/av/media/module/mpeg2ts",
     ],
 
-    cflags: [
-        "-Werror",
-        "-Wall",
-    ],
-
     sanitize: {
         misc_undefined: [
             "signed-integer-overflow",

@@ -261,7 +261,7 @@ status_t AudioRecord::set(
         adjPid = callingPid;
     }
     auto clientAttributionSourcePid = legacy2aidl_pid_t_int32_t(adjPid);
-    if (!clientAttributionSourcePid.ok()) {
+    if (!clientAttributionSourcePid.has_value()) {
         return logIfErrorAndReturnStatus(BAD_VALUE,
                                          StringPrintf("%s: received invalid client attribution "
                                                       "source pid, pid: %d, sessionId: %d",
@@ -274,7 +274,7 @@ status_t AudioRecord::set(
         adjUid = IPCThreadState::self()->getCallingUid();
     }
     auto clientAttributionSourceUid = legacy2aidl_uid_t_int32_t(adjUid);
-    if (!clientAttributionSourceUid.ok()) {
+    if (!clientAttributionSourceUid.has_value()) {
         return logIfErrorAndReturnStatus(BAD_VALUE,
                                          StringPrintf("%s: received invalid client attribution "
                                                       "source uid, pid: %d, session id: %d",
@@ -909,7 +909,7 @@ status_t AudioRecord::createRecord_l(const Modulo<uint32_t> &epoch)
     do {
         media::CreateRecordResponse response;
         auto aidlInput = input.toAidl();
-        if (!aidlInput.ok()) {
+        if (!aidlInput.has_value()) {
             return logIfErrorAndReturnStatus(
                     BAD_VALUE,
                     StringPrintf("%s(%d): Could not create record due to invalid input", __func__,
@@ -919,7 +919,7 @@ status_t AudioRecord::createRecord_l(const Modulo<uint32_t> &epoch)
         status = audioFlinger->createRecord(aidlInput.value(), response);
 
         auto recordOutput = IAudioFlinger::CreateRecordOutput::fromAidl(response);
-        if (!recordOutput.ok()) {
+        if (!recordOutput.has_value()) {
             return logIfErrorAndReturnStatus(
                     BAD_VALUE,
                     StringPrintf("%s(%d): Could not create record output due to invalid response",

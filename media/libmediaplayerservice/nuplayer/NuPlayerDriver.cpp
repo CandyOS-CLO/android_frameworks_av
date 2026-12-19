@@ -35,6 +35,7 @@
 #include <media/stagefright/foundation/ByteUtils.h>
 #include <media/stagefright/MediaClock.h>
 #include <media/stagefright/MetaData.h>
+#include <media/stagefright/MediaMetricsAParcel.h>
 #include <media/stagefright/Utils.h>
 #include <media/stagefright/FoundationUtils.h>
 
@@ -879,6 +880,10 @@ status_t NuPlayerDriver::setParameter(
 
 status_t NuPlayerDriver::getParameter(int key, Parcel *reply) {
 
+    if (reply == nullptr) {
+        return INVALID_OPERATION;
+    }
+
     if (key == FOURCC('m','t','r','X')) {
         // mtrX -- a play on 'metrics' (not matrix)
         // gather current info all together, parcel it, and send it back
@@ -886,8 +891,8 @@ status_t NuPlayerDriver::getParameter(int key, Parcel *reply) {
 
         // ensure mMetricsItem stability while writing to parcel
         Mutex::Autolock autoLock(mMetricsLock);
-        if (mMetricsItem != NULL) {
-            mMetricsItem->writeToParcel(reply);
+        if (mMetricsItem != nullptr) {
+            (void) MediaMetricsToParcel(mMetricsItem, reply);
         }
         return OK;
     }

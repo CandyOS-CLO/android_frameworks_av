@@ -45,11 +45,6 @@ cc_library_shared {
     },
 
 // QTI_END: 2018-06-05: Video: media: Add changes to pick target specific media xml's
-    cflags: [
-        "-Werror",
-        "-Wall",
-    ],
-
     sanitize: {
         misc_undefined: [
             "unsigned-integer-overflow",

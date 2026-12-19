@@ -23,9 +23,9 @@
 #include <audio_utils/string.h>
 #include <media/AudioParameter.h>
 #include <media/TypeConverter.h>
+#include <policy.h>
 #include <AudioPolicyInterface.h>
 #include "DeviceDescriptor.h"
-#include "TypeConverter.h"
 #include "HwModule.h"
 // QTI_BEGIN: 2025-07-14: Audio: audiopolicy: select last connected device from same type of devices
 #include <unordered_set>

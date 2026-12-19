@@ -66,6 +66,7 @@
 #include <utils/Log.h>
 
 #include "AudioPolicyManager.h"
+#include <AudioRoutingCache.h>
 #include "SpatializerHelper.h"
 #include "TypeConverter.h"
 
@@ -146,7 +147,6 @@ status_t AudioPolicyManager::setDeviceConnectionState(audio_policy_dev_state_t s
         const android::media::audio::common::AudioPort& port, audio_format_t encodedFormat,
         bool deviceSwitch) {
     status_t status = setDeviceConnectionStateInt(state, port, encodedFormat, deviceSwitch);
-    nextAudioPortGeneration();
     return status;
 }
 
@@ -185,7 +185,7 @@ status_t AudioPolicyManager::setDeviceConnectionStateInt(
     }
     const bool isInput = port.flags.getTag() == AudioIoFlags::input;
     auto legacyPort = aidl2legacy_AudioPort_audio_port_v7(port, isInput);
-    if (!legacyPort.ok() && port.name.length() >= AUDIO_PORT_MAX_NAME_LEN) {
+    if (!legacyPort.has_value() && port.name.length() >= AUDIO_PORT_MAX_NAME_LEN) {
         auto portNameCut = port;
         size_t cutPos = AUDIO_PORT_MAX_NAME_LEN - 1;
 
@@ -215,7 +215,11 @@ status_t AudioPolicyManager::setDeviceConnectionStateInt(
     if (state == AUDIO_POLICY_DEVICE_STATE_AVAILABLE) {
         device->setExtraAudioDescriptors(port.extraAudioDescriptors);
     }
-    return setDeviceConnectionStateInt(device, state, deviceSwitch);
+    status_t status = setDeviceConnectionStateInt(device, state, deviceSwitch);
+    if (status == NO_ERROR) {
+        mAudioDevicePortGeneration = mAudioPatchGeneration = nextAudioPortGeneration();
+    }
+    return status;
 }
 
 status_t AudioPolicyManager::setDeviceConnectionStateInt(audio_devices_t deviceType,
@@ -251,9 +255,9 @@ void AudioPolicyManager::addRoutableDeviceToProfiles(const sp<DeviceDescriptor> 
 
             // When flag is disabled or there is not dynamic profiles,
             // routable should be equivalent to supported.
-            bool isRoutable =
+            // For HIDL HAL, routable should be the same as supported.
+            bool isRoutable = hwModule->getHalVersionMajor() < 3 ? isSupported :
                 !profile->hasDynamicAudioProfile() ||
-                !com::android::media::audioserver::enable_strict_port_routing_checks() ||
                 !com::android::media::audio::check_route_in_get_audio_mix_port() ||
                 mpClientInterface->getAudioMixPort(&devicePort, &mixPort,
                                                    profile->getHalId()) == OK;
@@ -464,8 +468,16 @@ status_t AudioPolicyManager::setDeviceConnectionStateInt(const sp<DeviceDescript
                             && !desc->isDuplicated()
                             && (!device_distinguishes_on_address(device->type())
                                     // always force when disconnecting (a non-duplicated device)
-                                    || (state == AUDIO_POLICY_DEVICE_STATE_UNAVAILABLE)
-                                    // alwyas force when skipping ARC/EARC duplicate connect
+                                    || (state == AUDIO_POLICY_DEVICE_STATE_UNAVAILABLE
+                                            && (desc->devices().contains(device)
+                                                // Always force for remote submix
+                                                // devices because they use dynamic
+                                                // addresses and are not listed in
+                                                // desc->devices(), but require strategy
+                                                // re-evaluation and track invalidation
+                                                // on disconnect.
+                                                || audio_is_remote_submix_device(device->type())))
+                                    // always force when skipping ARC/EARC duplicate connect
                                     || skipCheckConnect);
                     if (desc->mPreferredAttrInfo != nullptr && newDevices != desc->devices()) {
                         // If the device is using preferred mixer attributes, the output need to
@@ -503,7 +515,7 @@ status_t AudioPolicyManager::setDeviceConnectionStateInt(const sp<DeviceDescript
 
         checkLeBroadcastRoutes(wasLeUnicastActive, nullptr, 0);
 
-        mpClientInterface->onAudioPortListUpdate();
+        mpClientInterface->onAudioPortListUpdate(AUDIO_PORT_TYPE_DEVICE);
         ALOGV("%s() completed for device: %s", __func__, device->toString().c_str());
         return NO_ERROR;
     }  // end if is output device
@@ -603,7 +615,7 @@ status_t AudioPolicyManager::setDeviceConnectionStateInt(const sp<DeviceDescript
             }
         }
 
-        mpClientInterface->onAudioPortListUpdate();
+        mpClientInterface->onAudioPortListUpdate(AUDIO_PORT_TYPE_DEVICE);
         ALOGV("%s() completed for device: %s", __func__, device->toString().c_str());
         return NO_ERROR;
     } // end if is input device
@@ -1013,6 +1025,22 @@ bool AudioPolicyManager::isDeviceOfModule(
     return false;
 }
 
+void AudioPolicyManager::updateTelephonyRxOutputDevice(uint32_t delayMs) {
+    if (mCallRxSourceClient == nullptr) {
+        return;
+    }
+    if (mCallRxSourceClient->useSwBridge()) {
+        ALOGD("%s, no need to update when using sw bridge", __func__);
+        return;
+    }
+    if (auto desc = mCallRxSourceClient->swOutput().promote(); desc != nullptr) {
+        ALOGD("%s update rx output(%d) device=%s", __func__, desc->mIoHandle,
+                mCallRxSourceClient->sinkDevice()->toString().c_str());
+        setOutputDevices(__func__, desc, DeviceVector(mCallRxSourceClient->sinkDevice()),
+                         true /*force*/, delayMs);
+    }
+}
+
 void AudioPolicyManager::connectTelephonyRxAudioSource(uint32_t delayMs)
 {
     const auto aa = mEngine->getAttributesForStreamType(AUDIO_STREAM_VOICE_CALL);
@@ -1029,8 +1057,7 @@ void AudioPolicyManager::connectTelephonyRxAudioSource(uint32_t delayMs)
             ALOGV("%s same sink device %s", __func__, rxDevice->toString().c_str());
             return;
         }
-        if (com::android::media::audioserver::optimize_call_routing()
-                && mCallRxSourceClient->isConnected()) {
+        if (mCallRxSourceClient->isConnected()) {
             status_t status = rerouteTelephonyAudioSource(
                     mCallRxSourceClient, mCallRxSourceClient->srcDevice(), rxDevice, delayMs);
             if (status != NO_ERROR) {
@@ -1042,6 +1069,7 @@ void AudioPolicyManager::connectTelephonyRxAudioSource(uint32_t delayMs)
                   mCallRxSourceClient->portId(),
                   mCallRxSourceClient->srcDevice()->toString().c_str(),
                   mCallRxSourceClient->sinkDevice()->toString().c_str());
+            updateTelephonyRxOutputDevice(delayMs);
             return;
         } else {
             disconnectTelephonyAudioSource(mCallRxSourceClient);
@@ -1062,6 +1090,10 @@ void AudioPolicyManager::connectTelephonyRxAudioSource(uint32_t delayMs)
         mCallRxSourceClient->sinkDevice()->toString().c_str());
     ALOGE_IF(mCallRxSourceClient == nullptr,
              "%s failed to start Telephony Rx AudioSource", __func__);
+
+    if (status == NO_ERROR) {
+        updateTelephonyRxOutputDevice(delayMs);
+    }
 }
 
 void AudioPolicyManager::disconnectTelephonyAudioSource(sp<SourceClientDescriptor> &clientDesc)
@@ -1089,8 +1121,7 @@ void AudioPolicyManager::connectTelephonyTxAudioSource(
             ALOGV("%s same source device %s", __func__, srcDevice->toString().c_str());
             return;
         }
-        if (com::android::media::audioserver::optimize_call_routing()
-                && mCallTxSourceClient->isConnected()) {
+        if (mCallTxSourceClient->isConnected()) {
             status_t status = rerouteTelephonyAudioSource(
                     mCallTxSourceClient, srcDevice, sinkDevice, delayMs);
             if (status != NO_ERROR) {
@@ -2040,7 +2071,7 @@ status_t AudioPolicyManager::openDirectOutput(audio_stream_type_t stream,
     }
     mPreviousOutputs = mOutputs;
     ALOGV("%s returns new direct output %d", __func__, *output);
-    mpClientInterface->onAudioPortListUpdate();
+    mpClientInterface->onAudioPortListUpdate(AUDIO_PORT_TYPE_MIX);
     *flags = directFlags;
     return NO_ERROR;
 }
@@ -2646,11 +2677,24 @@ audio_io_handle_t AudioPolicyManager::selectOutput(const std::set<audio_io_handl
         // channel mask and channel count match
         uint32_t outputChannelCount = audio_channel_count_from_out_mask(
                 outputDesc->getChannelMask());
-        if (channelMask != AUDIO_CHANNEL_NONE && channelCount > 2 &&
-            channelCount <= outputChannelCount) {
-            if ((audio_channel_mask_get_representation(channelMask) ==
-                    audio_channel_mask_get_representation(outputDesc->getChannelMask())) &&
-                    ((channelMask & outputDesc->getChannelMask()) == channelMask)) {
+        const bool isAcnChannelMask = com::android::media::audioserver::ambisonics_updownmix() &&
+                                      audio_is_acn_channel_mask(channelMask);
+        const bool isOutputAcnChannelMask =
+                com::android::media::audioserver::ambisonics_updownmix() &&
+                audio_is_acn_channel_mask(outputDesc->getChannelMask());
+        if (isAcnChannelMask == isOutputAcnChannelMask &&
+            channelMask != AUDIO_CHANNEL_NONE && (isAcnChannelMask || channelCount > 2) &&
+            (isAcnChannelMask || channelCount <= outputChannelCount)) {
+            bool channelMaskMatches = false;
+            if (isAcnChannelMask) {
+                channelMaskMatches = (audio_acn_mask_is_horizontal(channelMask) ==
+                        audio_acn_mask_is_horizontal(outputDesc->getChannelMask()));
+            } else {
+                channelMaskMatches = (audio_channel_mask_get_representation(channelMask) ==
+                        audio_channel_mask_get_representation(outputDesc->getChannelMask())) &&
+                        ((channelMask & outputDesc->getChannelMask()) == channelMask);
+            }
+            if (channelMaskMatches) {
                 currentMatchCriteria[2] = outputChannelCount;
             }
             currentMatchCriteria[3] = outputChannelCount;
@@ -2921,6 +2965,7 @@ status_t AudioPolicyManager::startSource(const sp<SwAudioOutputDescriptor>& outp
             devices = getNewOutputDevices(outputDesc, false /*fromCache*/);
         }
         if (devices != outputDesc->devices()) {
+            ALOGD("%s: re-evaluating strategy routing for strategy %d", __func__, clientStrategy);
             checkStrategyRoute(clientStrategy, outputDesc->mIoHandle);
         }
     }
@@ -3201,15 +3246,19 @@ status_t AudioPolicyManager::stopSource(const sp<SwAudioOutputDescriptor>& outpu
                     }
             }
         }
-        bool forceDeviceUpdate = false;
-        if (client->hasPreferredDevice(true) &&
-                outputDesc->sameExclusivePreferredDevicesCount() < 2) {
-            checkStrategyRoute(client->strategy(), AUDIO_IO_HANDLE_NONE);
-            forceDeviceUpdate = true;
-        }
+        // If the stopping client has a preferred device, re-evaluate routing if it is the
+        // last active client keeping its preferred device routing active on this output.
+        const bool forceDeviceUpdate = client->hasPreferredDevice(true) &&
+                outputDesc->isLastActiveClientWithPreferredDevice(client);
 
         // decrement usage count of this stream on the output
         outputDesc->setClientActive(client, false);
+
+        if (forceDeviceUpdate) {
+            ALOGD("%s: re-evaluating strategy routing for strategy %d",
+                  __func__, client->strategy());
+            checkStrategyRoute(client->strategy(), AUDIO_IO_HANDLE_NONE);
+        }
 
         // store time at which the stream was stopped - see isStreamActive()
         if (outputDesc->getActivityCount(clientVolSrc) == 0 || forceDeviceUpdate) {
@@ -3319,7 +3368,7 @@ bool AudioPolicyManager::releaseOutput(audio_port_handle_t portId)
         }
         if (--outputDesc->mDirectOpenCount == 0) {
             closeOutput(outputDesc->mIoHandle);
-            mpClientInterface->onAudioPortListUpdate();
+            mpClientInterface->onAudioPortListUpdate(AUDIO_PORT_TYPE_MIX);
         }
     }
 
@@ -3366,7 +3415,7 @@ status_t AudioPolicyManager::forceReleaseDirectOutput(audio_io_handle_t output) 
 
     outputDesc->mDirectOpenCount = 0;
     closeOutput(outputDesc->mIoHandle);
-    mpClientInterface->onAudioPortListUpdate();
+    mpClientInterface->onAudioPortListUpdate(AUDIO_PORT_TYPE_MIX);
     return OK;
 }
 
@@ -3798,7 +3847,7 @@ audio_io_handle_t AudioPolicyManager::getInputForDevice(const sp<DeviceDescripto
     inputDesc->mPolicyMix = policyMix;
 
     addInput(input, inputDesc);
-    mpClientInterface->onAudioPortListUpdate();
+    mpClientInterface->onAudioPortListUpdate(AUDIO_PORT_TYPE_MIX);
 
     return input;
 }
@@ -3992,7 +4041,7 @@ void AudioPolicyManager::releaseInput(audio_port_handle_t portId)
     }
 
     closeInput(input);
-    mpClientInterface->onAudioPortListUpdate();
+    mpClientInterface->onAudioPortListUpdate(AUDIO_PORT_TYPE_MIX);
     ALOGV("%s exit", __FUNCTION__);
 }
 
@@ -5047,9 +5096,7 @@ void AudioPolicyManager::updateCallAndOutputRouting(bool forceVolumeReeval, uint
     for (size_t i = 0; i < mOutputs.size(); i++) {
         sp<SwAudioOutputDescriptor> outputDesc = mOutputs.valueAt(i);
         DeviceVector newDevices = getNewOutputDevices(outputDesc, true /*fromCache*/);
-        if (std::any_of(newDevices.begin(), newDevices.end(), [](const auto& x) {
-                return audio_is_bluetooth_out_sco_device(x->type());
-            })) {
+        if (newDevices.containsDeviceAmongTypes(getAudioDeviceOutAllScoSet())) {
             willRouteToSco = true;
             break;
         }
@@ -5060,9 +5107,7 @@ void AudioPolicyManager::updateCallAndOutputRouting(bool forceVolumeReeval, uint
             sp<SwAudioOutputDescriptor> outputDesc = mOutputs.valueAt(i);
             if (outputDesc == mPrimaryOutput) continue;
             const auto oldDevices = outputDesc->devices();
-            if (std::any_of(oldDevices.begin(), oldDevices.end(), [](const auto&x) {
-                            return audio_is_a2dp_out_device(x->type());
-                        })) {
+            if (oldDevices.containsDeviceAmongTypes(getAudioDeviceOutAllA2dpSet())) {
                 ALOGI("%s clearing A2DP patch preemptively %d", __func__, outputDesc->mIoHandle);
                 resetOutputDevice(outputDesc, /* delayMs= */ 0, nullptr);
             }
@@ -5073,13 +5118,23 @@ void AudioPolicyManager::updateCallAndOutputRouting(bool forceVolumeReeval, uint
     for (size_t i = 0; i < mOutputs.size(); i++) {
         sp<SwAudioOutputDescriptor> outputDesc = mOutputs.valueAt(i);
         DeviceVector newDevices = getNewOutputDevices(outputDesc, true /*fromCache*/);
+        // It is no need to update output devices if the phone is in call and
+        // 1. the output is primary and it is using primary output for call routing or
+        // 2. the output is telephony tx or
+        // 3. the output is telephone rx.
         if ((mEngine->getPhoneState() != AUDIO_MODE_IN_CALL) ||
-                (outputDesc != mPrimaryOutput && !isTelephonyRxOrTx(outputDesc))) {
-            // As done in setDeviceConnectionState, we could also fix default device issue by
-            // preventing the force re-routing in case of default dev that distinguishes on address.
-            // Let's give back to engine full device choice decision however.
-            bool newDevicesNotEmpty = !newDevices.isEmpty();
-            if (outputDesc->mPreferredAttrInfo != nullptr && newDevices != outputDesc->devices()
+                (!(outputDesc == mPrimaryOutput && mCallRxSourceClient == nullptr) &&
+                 !isTelephonyRxOrTx(outputDesc))) {
+            // Only force routing if active or device changed to avoid redundant HAL repatching.
+            const bool newDevicesNotEmpty = !newDevices.isEmpty();
+            const bool isChangingDevice = (newDevices != outputDesc->devices());
+            const bool force = outputDesc->isActive() || (newDevicesNotEmpty && isChangingDevice);
+
+            ALOGV("%s io %d: isActive=%d, isChangingDevice=%d (new=%s, prev=%s) -> force=%d",
+                  __func__, outputDesc->mIoHandle, outputDesc->isActive(), isChangingDevice,
+                  newDevices.toString().c_str(), outputDesc->devices().toString().c_str(), force);
+
+            if (outputDesc->mPreferredAttrInfo != nullptr && isChangingDevice
                 && newDevicesNotEmpty) {
                 // If the device is using preferred mixer attributes, the output need to reopen
                 // with default configuration when the new selected devices are different from
@@ -5089,7 +5144,7 @@ void AudioPolicyManager::updateCallAndOutputRouting(bool forceVolumeReeval, uint
             }
 
             waitMs = setOutputDevices(__func__, outputDesc, newDevices,
-                                      newDevicesNotEmpty /*force*/, delayMs,
+                                      force, delayMs,
                                       nullptr /*patchHandle*/, !skipDelays /*requiresMuteCheck*/,
                                       !newDevicesNotEmpty /*requiresVolumeCheck*/, skipDelays);
             // Only apply special touch sound delay once
@@ -5761,8 +5816,7 @@ status_t AudioPolicyManager::setPreferredMixerAttributes(
     DeviceVector devices(deviceDescriptor);
     for (const auto& hwModule : mHwModules) {
         for (const auto& curProfile : hwModule->getOutputProfiles()) {
-            if ((!com::android::media::audioserver::enable_strict_port_routing_checks()
-                      || curProfile->routesToDevice(deviceDescriptor))
+            if (curProfile->routesToDevice(deviceDescriptor)
                     && curProfile->hasDynamicAudioProfile()
                     && curProfile->getCompatibilityScore(
                             devices,
@@ -5947,7 +6001,9 @@ status_t AudioPolicyManager::listAudioPorts(audio_port_role_t role,
         }
     }
 
-    *generation = curAudioPortGeneration();
+    *generation = (type == AUDIO_PORT_TYPE_DEVICE) ? mAudioDevicePortGeneration :
+            ((type == AUDIO_PORT_TYPE_MIX) ? mAudioMixPortGeneration :
+             std::max(mAudioDevicePortGeneration, mAudioMixPortGeneration));
     ALOGVV("%s got %zu ports generation %u", __func__, ports.size(), *generation);
     return NO_ERROR;
 }
@@ -6485,7 +6541,7 @@ status_t AudioPolicyManager::releaseAudioPatchInternal(audio_patch_handle_t hand
             ALOGV("%s patch panel returned %d patchHandle %d",
                   __func__, status, patchDesc->getAfHandle());
             removeAudioPatch(patchDesc->getHandle());
-            nextAudioPortGeneration();
+            mAudioPatchGeneration = nextAudioPortGeneration();
             mpClientInterface->onAudioPatchListUpdate();
             // SW or HW Bridge
             sp<SwAudioOutputDescriptor> outputDesc = nullptr;
@@ -6535,7 +6591,7 @@ status_t AudioPolicyManager::listAudioPatches(std::vector<struct audio_patch>& p
     if (generation == nullptr) {
         return BAD_VALUE;
     }
-    *generation = curAudioPortGeneration();
+    *generation = mAudioPatchGeneration;
     status_t status = mAudioPatches.listAudioPatches(patches);
     ALOGVV("%s num patches %zu, generation %u", __func__, patches.size(), *generation);
     return status;
@@ -7454,7 +7510,7 @@ status_t AudioPolicyManager::getSpatializerOutput(const audio_config_base_t *mix
 
     if (outputsChanged) {
         mPreviousOutputs = mOutputs;
-        mpClientInterface->onAudioPortListUpdate();
+        mpClientInterface->onAudioPortListUpdate(AUDIO_PORT_TYPE_MIX);
     }
 
     if (mSpatializerOutput == nullptr) {
@@ -7564,6 +7620,8 @@ AudioPolicyManager::~AudioPolicyManager()
    mHwModules.clear();
    mManualSurroundFormats.clear();
    mConfig.clear();
+
+   releaseRoutingCache();
 }
 
 status_t AudioPolicyManager::initCheck()
@@ -7578,8 +7636,8 @@ void AudioPolicyManager::onNewAudioModulesAvailable()
     DeviceVector newDevices;
     onNewAudioModulesAvailableInt(&newDevices);
     if (!newDevices.empty()) {
-        nextAudioPortGeneration();
-        mpClientInterface->onAudioPortListUpdate();
+        mAudioDevicePortGeneration = mAudioPatchGeneration = nextAudioPortGeneration();
+        mpClientInterface->onAudioPortListUpdate(AUDIO_PORT_TYPE_DEVICE);
     }
 }
 
@@ -7764,7 +7822,7 @@ void AudioPolicyManager::onNewAudioModulesAvailableInt(DeviceVector *newDevices)
         if ((desc->mFlags & AUDIO_OUTPUT_FLAG_SPATIALIZER) != 0
                 && !isOutputOnlyAvailableRouteToSomeDevice(desc)) {
             outputsClosed.push_back(desc->mIoHandle);
-            nextAudioPortGeneration();
+            mAudioPatchGeneration = nextAudioPortGeneration();
             ssize_t index = mAudioPatches.indexOfKey(desc->getPatchHandle());
             if (index >= 0) {
                 sp<AudioPatch> patchDesc = mAudioPatches.valueAt(index);
@@ -7788,7 +7846,7 @@ void AudioPolicyManager::addOutput(audio_io_handle_t output,
     applyStreamVolumes(outputDesc, DeviceTypeSet(), 0 /* delayMs */, true /* force */);
     updateMono(output); // update mono status when adding to output list
     selectOutputForMusicEffects();
-    nextAudioPortGeneration();
+    mAudioMixPortGeneration = mAudioPatchGeneration = nextAudioPortGeneration();
 }
 
 void AudioPolicyManager::removeOutput(audio_io_handle_t output)
@@ -7805,7 +7863,7 @@ void AudioPolicyManager::addInput(audio_io_handle_t input,
                                   const sp<AudioInputDescriptor>& inputDesc)
 {
     mInputs.add(input, inputDesc);
-    nextAudioPortGeneration();
+    mAudioMixPortGeneration = mAudioPatchGeneration = nextAudioPortGeneration();
 }
 
 status_t AudioPolicyManager::checkOutputsForDevice(const sp<DeviceDescriptor>& device,
@@ -8134,7 +8192,9 @@ void AudioPolicyManager::closeOutput(audio_io_handle_t output)
     mPolicyMixes.closeOutput(closingOutput, mOutputs);
 
     // look for duplicated outputs connected to the output being removed.
-    for (size_t i = 0; i < mOutputs.size(); i++) {
+    // Note: removeOutput() mutates mOutputs in-place, shifting subsequent
+    // items left. Advance index i only when no removal occurs.
+    for (size_t i = 0; i < mOutputs.size(); ) {
         sp<SwAudioOutputDescriptor> dupOutput = mOutputs.valueAt(i);
         if (dupOutput->isDuplicated() &&
                 (dupOutput->mOutput1 == closingOutput || dupOutput->mOutput2 == closingOutput)) {
@@ -8157,10 +8217,12 @@ void AudioPolicyManager::closeOutput(audio_io_handle_t output)
 
             mpClientInterface->closeOutput(duplicatedOutput);
             removeOutput(duplicatedOutput);
+        } else {
+            i++;
         }
     }
 
-    nextAudioPortGeneration();
+    mAudioMixPortGeneration = mAudioPatchGeneration = nextAudioPortGeneration();
 
     ssize_t index = mAudioPatches.indexOfKey(closingOutput->getPatchHandle());
     if (index >= 0) {
@@ -8223,7 +8285,7 @@ void AudioPolicyManager::closeInput(audio_io_handle_t input)
         return;
     }
 
-    nextAudioPortGeneration();
+    mAudioMixPortGeneration = mAudioPatchGeneration = nextAudioPortGeneration();
 
     sp<DeviceDescriptor> device = inputDesc->getDevice();
     ssize_t index = mAudioPatches.indexOfKey(inputDesc->getPatchHandle());
@@ -8479,7 +8541,10 @@ void AudioPolicyManager::checkOutputForStrategy(const product_strategy_t psId)
         }
         // Move tracks associated to this stream (and linked) from previous output to new output
         if (!invalidatedOutputs.empty()) {
-            invalidateStreams(mEngine->getStreamTypesForProductStrategy(psId));
+            // Invalidate streams only on the specific outputs whose routing has changed.
+            invalidateStreamsForOutputs(invalidatedOutputs,
+                                        mEngine->getStreamTypesForProductStrategy(psId));
+
             for (sp<SwAudioOutputDescriptor> desc : invalidatedOutputs) {
                 desc->setTracksInvalidatedStatusByStrategy(psId);
             }
@@ -8805,12 +8870,12 @@ sp<DeviceDescriptor> AudioPolicyManager::getNewInputDevice(
                 attributes, ignorePreferredDevice, uid, session);
     }
 
-    if (device && com::android::media::audioserver::enable_strict_port_routing_checks()
+    if (device
             && com::android::media::audio::check_route_in_get_audio_mix_port()
             && !inputDesc->mProfile->routesToDevice(device)) {
         ALOGW("%s: profile %s is not routable to device %s", __func__,
               inputDesc->mProfile->getTagName().c_str(),
-              inputDesc->getDevice()->toString().c_str());
+              device->toString().c_str());
         return nullptr;
     }
 
@@ -8921,6 +8986,7 @@ void AudioPolicyManager::updateDevicesAndOutputs()
 {
     mEngine->updateDeviceSelectionCache();
     mPreviousOutputs = mOutputs;
+    updateRoutingCache();
 }
 
 uint32_t AudioPolicyManager::checkDeviceMuteStrategies(const sp<AudioOutputDescriptor>& outputDesc,
@@ -9074,10 +9140,8 @@ uint32_t AudioPolicyManager::setOutputDevices(const char *caller,
         // SCO/A2DP is an exception: we should never restore the previous route to SCO, since it has
         // implications for the overall HAL state. In that case, we proceed and reset the route,
         // similar to explicitly setting the device to NONE.
-        if (std::any_of(availPrevDevices.begin(), availPrevDevices.end(), [](const auto& x) {
-                return audio_is_bluetooth_out_sco_device(x->type()) ||
-                       audio_is_a2dp_out_device(x->type());
-            })) {
+        if (availPrevDevices.containsDeviceAmongTypes(getAudioDeviceOutAllScoSet()) ||
+            availPrevDevices.containsDeviceAmongTypes(getAudioDeviceOutAllA2dpSet())) {
             ALOGV("%s: %s unsupported device %s for output %s with %d clients. However, force "
                   "clearing prev device",
                   __func__, logPrefix.c_str(), devices.toString().c_str(),
@@ -9101,9 +9165,9 @@ uint32_t AudioPolicyManager::setOutputDevices(const char *caller,
     //  AND the output is connected by a valid audio patch.
     // Doing this check here allows the caller to call setOutputDevices() without conditions
     if ((filteredDevices.isEmpty() || filteredDevices == prevDevices) && !force && outputRouted) {
-        ALOGV("%s %s setting same device %s or null device, force=%d, patch handle=%d",
+        ALOGV("%s %s skipping re-patch for same/null device %s (force=%d, patch=%d, active=%d)",
               __func__, logPrefix.c_str(), filteredDevices.toString().c_str(), force,
-              outputDesc->getPatchHandle());
+              outputDesc->getPatchHandle(), outputDesc->isActive());
         if (requiresVolumeCheck && !filteredDevices.isEmpty()) {
             ALOGV("%s %s setting same device on routed output, force apply volumes",
                   __func__, logPrefix.c_str());
@@ -9207,7 +9271,7 @@ status_t AudioPolicyManager::resetOutputDevice(const sp<AudioOutputDescriptor>& 
     ALOGV("resetOutputDevice() releaseAudioPatch returned %d", status);
     outputDesc->setPatchHandle(AUDIO_PATCH_HANDLE_NONE);
     removeAudioPatch(patchDesc->getHandle());
-    nextAudioPortGeneration();
+    mAudioPatchGeneration = nextAudioPortGeneration();
     mpClientInterface->onAudioPatchListUpdate();
     return status;
 }
@@ -9276,7 +9340,7 @@ status_t AudioPolicyManager::resetInputDevice(audio_io_handle_t input,
     ALOGV("resetInputDevice() releaseAudioPatch returned %d", status);
     inputDesc->setPatchHandle(AUDIO_PATCH_HANDLE_NONE);
     removeAudioPatch(patchDesc->getHandle());
-    nextAudioPortGeneration();
+    mAudioPatchGeneration = nextAudioPortGeneration();
     mpClientInterface->onAudioPatchListUpdate();
     return status;
 }
@@ -9308,8 +9372,7 @@ sp<IOProfile> AudioPolicyManager::getInputProfile(const sp<DeviceDescriptor> &de
         auto bestCompatibleScore = IOProfile::NO_MATCH;
         for (const auto& hwModule : mHwModules) {
             for (const auto& profile : hwModule->getInputProfiles()) {
-                if (com::android::media::audioserver::enable_strict_port_routing_checks()
-                        && com::android::media::audio::check_route_in_get_audio_mix_port()
+                if (com::android::media::audio::check_route_in_get_audio_mix_port()
                         && !profile->routesToDevice(device)) {
                     continue;
                 }
@@ -10076,7 +10139,7 @@ status_t AudioPolicyManager::installPatch(const char *caller,
         if (patchHandle) {
             *patchHandle = patchDesc->getHandle();
         }
-        nextAudioPortGeneration();
+        mAudioPatchGeneration = nextAudioPortGeneration();
         mpClientInterface->onAudioPatchListUpdate();
     }
     if (patchDescPtr) *patchDescPtr = patchDesc;
@@ -10226,7 +10289,7 @@ sp<SwAudioOutputDescriptor> AudioPolicyManager::openOutputWithProfileAndDevice(
                   mPrimaryOutput->mIoHandle, output);
             desc->close();
             removeOutput(output);
-            nextAudioPortGeneration();
+            mAudioMixPortGeneration = mAudioPatchGeneration = nextAudioPortGeneration();
             return nullptr;
         }
     }
@@ -10426,6 +10489,27 @@ void AudioPolicyManager::invalidateStreams(StreamTypeVector streams) const {
     mpClientInterface->invalidateTracks(clients);
 }
 
+void AudioPolicyManager::invalidateStreamsForOutputs(
+        const std::vector<sp<SwAudioOutputDescriptor>>& outputs,
+        const StreamTypeVector& streams) const {
+    ALOGV("%s: Invalidating %zu streams for %zu outputs",
+          __func__, streams.size(), outputs.size());
+    std::set<audio_port_handle_t> uniqueClients;
+    for (const sp<SwAudioOutputDescriptor>& desc : outputs) {
+        for (auto s : streams) {
+            // Find the clients on this specific output that match the stream type
+            PortHandleVector clientsForStream = desc->getClientsForStream(s);
+            uniqueClients.insert(clientsForStream.begin(), clientsForStream.end());
+        }
+    }
+    if (!uniqueClients.empty()) {
+        PortHandleVector clientsToInvalidate(uniqueClients.begin(), uniqueClients.end());
+        ALOGV("%s: Calling mpClientInterface->invalidateTracks with %zu clients (%s)",
+              __func__, clientsToInvalidate.size(), toString(clientsToInvalidate).c_str());
+        mpClientInterface->invalidateTracks(clientsToInvalidate);
+    }
+}
+
 void AudioPolicyManager::updateClientsInternalMute(
         const sp<android::SwAudioOutputDescriptor> &desc) {
     if (!desc->isBitPerfect()) {
@@ -10449,7 +10533,7 @@ void AudioPolicyManager::updateClientsInternalMute(
         }
         if (client->setInternalMute(muted)) {
             auto result = legacy2aidl_audio_port_handle_t_int32_t(client->portId());
-            if (!result.ok()) {
+            if (!result.has_value()) {
                 ALOGE("%s, failed to convert port id(%d) to aidl", __func__, client->portId());
                 continue;
             }
@@ -10462,7 +10546,7 @@ void AudioPolicyManager::updateClientsInternalMute(
     if (bitPerfectClient != nullptr &&
         bitPerfectClient->setInternalMute(bitPerfectClientInternalMute)) {
         auto result = legacy2aidl_audio_port_handle_t_int32_t(bitPerfectClient->portId());
-        if (result.ok()) {
+        if (result.has_value()) {
             media::TrackInternalMuteInfo info;
             info.portId = result.value();
             info.muted = bitPerfectClient->getInternalMute();
@@ -10533,7 +10617,7 @@ status_t AudioPolicyManager::updateMmapPolicyInfos(AudioMMapPolicyType policyTyp
                 for (const auto &device: profile->getSupportedDevices()) {
                     auto deviceDesc =
                             legacy2aidl_audio_devices_t_AudioDeviceDescription(device->type());
-                    if (deviceDesc.ok()) {
+                    if (deviceDesc.has_value()) {
                         mmapPolicyByDeviceType.emplace(
                                 deviceDesc.value(), policyInfos[0].mmapPolicy);
                     }
@@ -10547,7 +10631,7 @@ status_t AudioPolicyManager::updateMmapPolicyInfos(AudioMMapPolicyType policyTyp
                 for (const auto &device: profile->getSupportedDevices()) {
                     auto deviceDesc =
                             legacy2aidl_audio_devices_t_AudioDeviceDescription(device->type());
-                    if (deviceDesc.ok()) {
+                    if (deviceDesc.has_value()) {
                         mmapPolicyByDeviceType.emplace(
                                 deviceDesc.value(), policyInfos[0].mmapPolicy);
                     }
@@ -10592,11 +10676,6 @@ status_t AudioPolicyManager::getFlushFromFrameSupport(
                         AUDIO_OUTPUT_FLAG_MMAP_NOIRQ | AUDIO_OUTPUT_FLAG_DIRECT);
         flags = kMmapOffloadFlags;
     }
-    if (!useMmapBackend && (flags & AUDIO_OUTPUT_FLAG_MMAP_NOIRQ) == AUDIO_OUTPUT_FLAG_NONE) {
-        // Temporarily disable flushFromFrame support on classical PCM offload path.
-        *support = media::audio::common::FlushFromFrameSupport::UNSUPPORTED;
-        return NO_ERROR;
-    }
 
     auto outputDevices = mEngine->getOutputDevicesForAttributes(
             attr, uid, nullptr /*preferredDevice*/, false);
@@ -10614,13 +10693,24 @@ status_t AudioPolicyManager::getFlushFromFrameSupport(
         return NO_ERROR;
     }
 
+    if ((flags & AUDIO_OUTPUT_FLAG_FAST) != AUDIO_OUTPUT_FLAG_NONE) {
+        *support = media::audio::common::FlushFromFrameSupport::UNSUPPORTED;
+        return NO_ERROR;
+    }
+
     media::audio::common::AudioPortConfig portConfig;
     portConfig.format = VALUE_OR_RETURN_STATUS(
             legacy2aidl_audio_format_t_AudioFormatDescription(config.format));
     portConfig.flags = AudioIoFlags::make<AudioIoFlags::Tag::output>(
             VALUE_OR_RETURN_STATUS(legacy2aidl_audio_output_flags_t_int32_t_mask(flags)));
-    return mpClientInterface->getFlushFromFrameSupport(
+    status_t status = mpClientInterface->getFlushFromFrameSupport(
             profile->getModuleHandle(), portConfig, support);
+    if (status != OK || *support != media::audio::common::FlushFromFrameSupport::SUPPORTED) {
+        ALOGD("%s: classic flushFromFrame unsupported in HAL, emulating in framework.", __func__);
+        *support =  media::audio::common::FlushFromFrameSupport::SUPPORTED;
+        status = OK;
+    }
+    return status;
 }
 
 status_t AudioPolicyManager::useMmapForPcmOffload(bool* result) {
@@ -10655,14 +10745,13 @@ status_t AudioPolicyManager::useMmapForPcmOffload(bool* result) {
     char buf[PROPERTY_VALUE_MAX] = {};
     *result = false;
 
-    // TODO: b/479291234, change default value to true when fully tested.
     if (const auto mmapOffloadProfile = mHwModules.getCompatibleProfile(
                 mmapOffloadFlags, false /*isInput*/);
             mmapOffloadProfile == nullptr) {
         // If MMAP offload is not supported, never use MMAP for PCM offload via AudioTrack
         ALOGD("%s: do not prefer mmap pcm offload as mmap pcm offload is not supported", __func__);
         *result = false;
-    } else if (!property_get_bool(preferMmapPcmOffloadSysProp, false /* default_value */)) {
+    } else if (!property_get_bool(preferMmapPcmOffloadSysProp, true /* default_value */)) {
         // If persist.media.audio.prefer_mmap_pcm_offload is false, never use MMAP for
         // PCM offload via AudioTrack
         ALOGD("%s: do not prefer mmap pcm offload as by %s is false",

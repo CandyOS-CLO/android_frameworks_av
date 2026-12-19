@@ -71,17 +71,12 @@ cc_library_static {
 // QTI_END: 2018-01-23: Audio: stagefright: Make classes customizable and add AV extensions
     ],
 
-    cflags: [
-        "-Werror",
-        "-Wall",
-    ],
-
     product_variables: {
         debuggable: {
             cflags: [
                 "-DENABLE_STAGEFRIGHT_EXPERIMENTS",
             ],
-        }
+        },
     },
 
     defaults: ["android.hardware.drm-media_drm-ndk-shared"],

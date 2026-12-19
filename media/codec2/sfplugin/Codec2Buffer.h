@@ -119,6 +119,8 @@ public:
     bool copy(const std::shared_ptr<C2Buffer> &buffer) override;
 
 private:
+    static bool hasC2BufferData(const std::shared_ptr<C2Buffer> &buffer);
+
     std::shared_ptr<C2Buffer> mBufferRef;
 };
 

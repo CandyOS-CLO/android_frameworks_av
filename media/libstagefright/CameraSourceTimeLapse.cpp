@@ -29,7 +29,6 @@
 #include <media/stagefright/MetaData.h>
 #include <camera/Camera.h>
 #include <camera/CameraParameters.h>
-#include <gui/Flags.h>
 #include <utils/String8.h>
 #include <utils/Vector.h>
 
@@ -45,11 +44,7 @@ CameraSourceTimeLapse *CameraSourceTimeLapse::CreateFromCamera(
         pid_t clientPid,
         Size videoSize,
         int32_t videoFrameRate,
-#if WB_LIBCAMERASERVICE_WITH_DEPENDENCIES
         const sp<Surface>& surface,
-#else
-        const sp<IGraphicBufferProducer>& surface,
-#endif
         int64_t timeBetweenFrameCaptureUs) {
 
     CameraSourceTimeLapse *source = new
@@ -76,13 +71,7 @@ CameraSourceTimeLapse::CameraSourceTimeLapse(
         pid_t clientPid,
         Size videoSize,
         int32_t videoFrameRate,
-#if WB_LIBCAMERASERVICE_WITH_DEPENDENCIES
         const sp<Surface>& surface,
-#else
-// QTI_BEGIN: 2025-09-22: Video: av: Conflict Resolution for changes done as part of IGBP replacement.
-        const sp<MediaSurfaceType>& surface,
-// QTI_END: 2025-09-22: Video: av: Conflict Resolution for changes done as part of IGBP replacement.
-#endif
         int64_t timeBetweenFrameCaptureUs)
       : CameraSource(camera, proxy, cameraId, clientName, clientUid, clientPid,
                 videoSize, videoFrameRate, surface),
