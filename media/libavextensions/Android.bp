@@ -17,7 +17,7 @@ cc_library_static {
         "media_plugin_headers",
         "libbase_headers",
 // QTI_END: 2018-05-04: Video: libstagefirght:change way of accessing aosp project headers
-        "libaudioclient_headers",
+        "libaudioclient_headers_system",
         "libmedia_headers",
         "libmediametrics_headers",
 // QTI_BEGIN: 2018-05-04: Video: libstagefirght:change way of accessing aosp project headers
