@@ -58,5 +58,8 @@ cc_binary {
     cflags: [
         "-Wno-multichar",
         //"-UNDEBUG",
-    ],
+    ] + select(soong_config_variable("ANDROID", "target_board_platform"), {
+        "volcano": ["-DSCREENRECORD_MAX_FPS=60.0f"],
+        default: ["-DSCREENRECORD_MAX_FPS=0.0f"],
+    }),
 }

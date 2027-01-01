@@ -184,12 +184,12 @@ static status_t configureSignals() {
  * Configures and starts the MediaCodec encoder.  Obtains an input surface
  * from the codec.
  */
-static status_t prepareEncoder(float displayFps, sp<MediaCodec>* pCodec, sp<Surface>* pSurface) {
+static status_t prepareEncoder(float recordingFps, sp<MediaCodec>* pCodec, sp<Surface>* pSurface) {
     status_t err;
 
     if (gVerbose) {
-        printf("Configuring recorder for %dx%d %s at %.2fMbps\n",
-                gVideoWidth, gVideoHeight, kMimeTypeAvc, gBitRate / 1000000.0);
+        printf("Configuring recorder for %dx%d %s at %.2ffps, %.2fMbps\n",
+                gVideoWidth, gVideoHeight, kMimeTypeAvc, recordingFps, gBitRate / 1000000.0);
         fflush(stdout);
     }
 
@@ -199,7 +199,11 @@ static status_t prepareEncoder(float displayFps, sp<MediaCodec>* pCodec, sp<Surf
     format->setString(KEY_MIME, kMimeTypeAvc);
     format->setInt32(KEY_COLOR_FORMAT, OMX_COLOR_FormatAndroidOpaque);
     format->setInt32(KEY_BIT_RATE, gBitRate);
-    format->setFloat(KEY_FRAME_RATE, displayFps);
+    format->setFloat(KEY_FRAME_RATE, recordingFps);
+    if (SCREENRECORD_MAX_FPS > 0) {
+        // The nominal encoder rate alone does not throttle input surface buffers.
+        format->setFloat(KEY_MAX_FPS_TO_ENCODER, recordingFps);
+    }
     format->setInt32(KEY_I_FRAME_INTERVAL, 2);
     format->setInt32(KEY_MAX_B_FRAMES, gBframes);
     if (gBframes > 0) {
@@ -360,14 +364,16 @@ static status_t getPhysicalDisplayId(PhysicalDisplayId& outDisplayId) {
  */
 static status_t prepareVirtualDisplay(
         const ui::DisplayState& displayState,
-        const sp<Surface>& surface,
+        const sp<Surface>& surface, float requestedFps,
         sp<IBinder>* pDisplayHandle, sp<SurfaceControl>* mirrorRoot) {
     std::string displayName = gPhysicalDisplayId
       ? "ScreenRecorder " + to_string(*gPhysicalDisplayId)
       : "ScreenRecorder";
     static const std::string kDisplayName(displayName);
 
-    sp<IBinder> dpy = SurfaceComposerClient::createVirtualDisplay(kDisplayName, gSecureDisplay);
+    sp<IBinder> dpy = SurfaceComposerClient::createVirtualDisplay(
+            kDisplayName, gSecureDisplay, /*optimizeForPower=*/true, SurfaceComposerClient::kEmpty,
+            android::gui::Uid::INVALID.val(), requestedFps);
     SurfaceComposerClient::Transaction t;
     // Update SurfaceComposerClient::Transaction to use a Surface in a follow up CL (b/424789949).
     t.setDisplaySurface(dpy, surface);
@@ -930,9 +936,15 @@ static status_t recordScreen(const char* fileName) {
     // Configure and start the encoder.
     sp<FrameOutput> frameOutput;
     sp<Surface> encoderInputSurface;
+    float requestedFps = 0;  // Let SurfaceFlinger choose for raw output and uncapped targets.
     if (gOutputFormat != FORMAT_FRAMES && gOutputFormat != FORMAT_RAW_FRAMES) {
-        err = prepareEncoder(displayMode.peakRefreshRate, &recordingData.encoder,
-                             &encoderInputSurface);
+        // High-refresh panels can exceed the AVC encoder's full-resolution throughput.
+        float recordingFps = displayMode.peakRefreshRate;
+        if (SCREENRECORD_MAX_FPS > 0) {
+            recordingFps = std::min(recordingFps, SCREENRECORD_MAX_FPS);
+            requestedFps = recordingFps;
+        }
+        err = prepareEncoder(recordingFps, &recordingData.encoder, &encoderInputSurface);
 
         if (err != NO_ERROR && !gSizeSpecified) {
             // fallback is defined for landscape; swap if we're in portrait
@@ -945,8 +957,7 @@ static status_t recordScreen(const char* fileName) {
                         gVideoWidth, gVideoHeight, newWidth, newHeight);
                 gVideoWidth = newWidth;
                 gVideoHeight = newHeight;
-                err = prepareEncoder(displayMode.peakRefreshRate, &recordingData.encoder,
-                                     &encoderInputSurface);
+                err = prepareEncoder(recordingFps, &recordingData.encoder, &encoderInputSurface);
             }
         }
         if (err != NO_ERROR) return err;
@@ -997,7 +1008,7 @@ static status_t recordScreen(const char* fileName) {
     // the resource.
     sp<SurfaceControl> mirrorRoot;
     // Configure virtual display.
-    err = prepareVirtualDisplay(displayState, surface, &recordingData.dpy, &mirrorRoot);
+    err = prepareVirtualDisplay(displayState, surface, requestedFps, &recordingData.dpy, &mirrorRoot);
     if (err != NO_ERROR) {
         return err;
     }
