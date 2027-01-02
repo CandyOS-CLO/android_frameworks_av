@@ -297,6 +297,13 @@ static unsigned parseEAC3SyncFrame(
     return payloadSize;
 }
 
+#define RETURN_ERROR_IF_NOT_ENOUGH_BYTES_LEFT(bitstream, size) \
+    do { \
+        if ((bitstream).numBitsLeft() < (size)) { \
+        ALOGE("Not enough bits left for further parsing"); \
+        return ERROR_MALFORMED; } \
+    } while (0)
+
 // Parse AC4 header assuming the current ptr is start position of syncframe
 // and update frameSize and metadata.
 static status_t parseAC4SyncFrame(
@@ -370,13 +377,6 @@ static status_t parseAC4SyncFrame(
     }
     return OK;
 }
-
-#define RETURN_ERROR_IF_NOT_ENOUGH_BYTES_LEFT(bitstream, size) \
-    do { \
-        if ((bitstream).numBitsLeft() < (size)) { \
-        ALOGE("Not enough bits left for further parsing"); \
-        return ERROR_MALFORMED; } \
-    } while (0)
 
 // Parse DTS Digital Surround and DTS Express(LBR) stream header
 static status_t parseDTSHDSyncFrame(
