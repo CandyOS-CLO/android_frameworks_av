@@ -1290,11 +1290,4 @@ void GraphicBufferSource::onMessageReceived(const sp<AMessage>& msg) {
     }
 }
 
-//  QTI_BEGIN: 2025-12-17: Video: av: Added missing QTI changes in GraphicBufferSource
-// ConsumerBase::FrameAvailableListener callback
-void GraphicBufferSource::onSidebandStreamChanged() {
-    ALOG_ASSERT(false, "GraphicBufferSource can't consume sideband streams");
-}
-
-//  QTI_END: 2025-12-17: Video: av: Added missing QTI changes in GraphicBufferSource
 }  // namespace android
