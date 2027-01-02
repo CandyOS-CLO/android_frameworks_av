@@ -373,7 +373,7 @@ static status_t prepareVirtualDisplay(
 
     sp<IBinder> dpy = SurfaceComposerClient::createVirtualDisplay(
             kDisplayName, gSecureDisplay, /*optimizeForPower=*/true, SurfaceComposerClient::kEmpty,
-            android::gui::Uid::INVALID.val(), requestedFps);
+            android::gui::Uid::INVALID.val(), /*includeContentFromAllUids=*/true, requestedFps);
     SurfaceComposerClient::Transaction t;
     // Update SurfaceComposerClient::Transaction to use a Surface in a follow up CL (b/424789949).
     t.setDisplaySurface(dpy, surface);
